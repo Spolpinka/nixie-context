@@ -1,0 +1,5 @@
+{
+  "name": "my-mods",
+  "owner": { "name": "Spolpinka" },
+  "plugins": [{ "name": "nixie-context", "source": "./" }]
+}
