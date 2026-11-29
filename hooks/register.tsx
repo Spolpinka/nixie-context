@@ -1,13 +1,21 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { NixieReading, NixieSkin } from '../types'
+import type { NixieLimit, NixieReading, NixieSkin } from '../types'
 import { ANALOG_HEIGHT, ANALOG_WIDTH, analogSvg } from './analog'
+import { transitionOf } from './effects'
 import { HEIGHT, WIDTH, lampsSvg, moodOf } from './lamps'
+import { LIMIT_HEIGHT, fiveHourOf, isExpired, limitCaption, limitSvg } from './limit'
+
+/** Картинки нарисованы крупнее, а на экране показываются уменьшенными */
+const SCALE = 0.7
+const scaled = (size: number): number => Math.round(size * SCALE)
 
 const EMPTY: NixieReading = { percent: null, isCompacting: false }
 
 const reading = atom({ plugin: 'nixie-context', key: 'reading' } as const, EMPTY)
+const NO_LIMIT: NixieLimit = { percent: null }
+const limit = atom({ plugin: 'nixie-context', key: 'limit' } as const, NO_LIMIT)
 const skin = atom({ plugin: 'nixie-context', key: 'skin' } as const, 'digital')
 
 /** Что угодно, кроме 'analog' (в том числе пустое хранилище), — это цифры */
@@ -16,12 +24,15 @@ const asSkin = (stored: unknown): NixieSkin => (stored === 'analog' ? 'analog' :
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    const { context } = await $.session.usage()
+    const { context, rateLimits } = await $.session.usage()
+    await update($, limit, () => fiveHourOf(rateLimits))
     const saved = asSkin(await $.store.get('skin'))
     await update($, skin, () => saved)
+    const now = await $.clock.now()
     await update($, reading, () => ({
       percent: context.percent ?? null,
       isCompacting: false,
+      change: { from: null, at: now },
     }))
 
     return started
@@ -32,11 +43,18 @@ export const register: Register = on => {
     const saved = asSkin(await $.store.get('skin'))
     await update($, skin, () => saved)
 
+    if (e.changed.includes('rateLimits')) {
+      await update($, limit, () => fiveHourOf(e.rateLimits))
+    }
+
     if (e.changed.includes('context')) {
-      await update($, reading, old => ({
-        ...old,
-        percent: e.context.percent ?? null,
-      }))
+      const percent = e.context.percent ?? null
+      const now = await $.clock.now()
+      await update($, reading, old =>
+        old.percent === percent
+          ? old
+          : { ...old, percent, change: { from: old.percent, at: now } },
+      )
     }
 
     return next(e)
@@ -58,6 +76,7 @@ export const register: Register = on => {
     } finally {
       // Старая цифра после сжатия неверна: новую пришлёт следующий ответ
       await update($, reading, old => ({
+        ...(isDone ? {} : old),
         percent: isDone ? null : old.percent,
         isCompacting: false,
       }))
@@ -81,6 +100,15 @@ export const register: Register = on => {
     const label =
       now.percent === null ? 'Контекст: пока нет данных' : `Контекст заполнен на ${now.percent}%`
 
+    // Без подписки окна нет, и второй ряд не рисуется вовсе
+    const quota = await read($, limit)
+    const used =
+      quota.percent === null
+        ? undefined
+        : {
+            percent: isExpired(quota, await $.clock.now()) ? null : quota.percent,
+          }
+
     if (e.surface === 'terminal') {
       const { Box, Text } = $.ui.resolve(e)
 
@@ -88,6 +116,7 @@ export const register: Register = on => {
         <Box justifyContent="flex-end">
           <Text dimColor>
             {now.percent === null ? '--' : now.percent}% · {moodOf(now)}
+            {used ? ` · ${limitCaption(used.percent)}` : ''}
           </Text>
         </Box>
       )
@@ -96,17 +125,32 @@ export const register: Register = on => {
     const { Box, Button, Svg, Text } = $.ui.resolve(e)
     const isAnalog = (await read($, skin)) === 'analog'
 
+    const motion = {
+      isWorking: e.props.isWorking,
+      transition: now.change ? transitionOf(now, await $.clock.now()) : undefined,
+    }
+
     return (
       <Box justifyContent="flex-end" alignItems="flex-end">
         <Box marginRight={1}>
           <Text dimColor>{moodOf(now)}</Text>
         </Box>
-        <Svg
-          source={isAnalog ? analogSvg(now) : lampsSvg(now)}
-          alt={label}
-          width={isAnalog ? ANALOG_WIDTH : WIDTH}
-          height={isAnalog ? ANALOG_HEIGHT : HEIGHT}
-        />
+        <Box flexDirection="column" alignItems="flex-end">
+          <Svg
+            source={isAnalog ? analogSvg(now, motion) : lampsSvg(now, motion)}
+            alt={label}
+            width={scaled(isAnalog ? ANALOG_WIDTH : WIDTH)}
+            height={scaled(isAnalog ? ANALOG_HEIGHT : HEIGHT)}
+          />
+          {used ? (
+            <Svg
+              source={limitSvg(used.percent, isAnalog ? ANALOG_WIDTH : WIDTH)}
+              alt={limitCaption(used.percent)}
+              width={scaled(isAnalog ? ANALOG_WIDTH : WIDTH)}
+              height={scaled(LIMIT_HEIGHT)}
+            />
+          ) : null}
+        </Box>
         <Box marginLeft={1} alignSelf="flex-start">
           <Button
             key="skin"
