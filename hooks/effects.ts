@@ -3,6 +3,23 @@ import type { NixieReading } from '../types'
 /** Дольше этого не идёт ни одна разовая анимация: прогрев десяти ламп — самая длинная */
 export const TRANSITION_SECONDS = 2.5
 
+/**
+ * Картинки тянутся во всю свободную ширину: viewBox у них нет, а каждая лампа
+ * стоит на своей доле ширины. Лампы при этом не растягиваются, расходятся только промежутки.
+ *
+ * Картинке задаётся заведомо большая ширина (предел движка): приложение само ужмёт
+ * её до свободного места (max-width: 100%). А у самого рисунка своей ширины нет,
+ * иначе браузер растянул бы его как фотографию и сплющил лампы.
+ */
+export const STRETCH_WIDTH = 4096
+
+/** Рисунок вокруг точки x = 0, поставленный на share процентов ширины */
+export const place = (share: number, scale: number, content: string): string =>
+  `<svg x="${share}%" y="0" overflow="visible"><g transform="scale(${scale})">${content}</g></svg>`
+
+export const stretched = (height: number, content: string): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${height}">${content}</svg>`
+
 /** Прогрев (from === null) или смена показаний, начавшиеся age секунд назад */
 export type Transition = { from: number | null; age: number }
 

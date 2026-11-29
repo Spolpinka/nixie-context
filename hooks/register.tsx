@@ -2,24 +2,20 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { NixieLimit, NixieReading, NixieRobot, NixieSkin } from '../types'
-import { ANALOG_HEIGHT, ANALOG_WIDTH, analogSvg } from './analog'
-import { transitionOf } from './effects'
-import { HEIGHT, WIDTH, lampsSvg, moodOf } from './lamps'
+import { ANALOG_HEIGHT, analogSvg } from './analog'
+import { STRETCH_WIDTH, transitionOf } from './effects'
+import { HEIGHT, lampsSvg, moodOf } from './lamps'
 import { LIMIT_HEIGHT, fiveHourOf, isExpired, limitCaption, limitSvg } from './limit'
 import {
+  MIN_RUN_MS,
   RESULT_MS,
   ROBOT_HEIGHT,
   ROBOT_WIDTH,
-  SHOW_AFTER_MS,
   robotAlt,
   robotSvg,
 } from './robot'
 import { TOGGLE_WIDTH, toggleAlt, toggleHeight, toggleSvg } from './toggle'
 import type { ToggleLabels } from './toggle'
-
-/** Картинки нарисованы крупнее, а на экране показываются уменьшенными */
-const SCALE = 0.7
-const scaled = (size: number): number => Math.round(size * SCALE)
 
 const EMPTY: NixieReading = { percent: null, isCompacting: false }
 
@@ -27,7 +23,11 @@ const reading = atom({ plugin: 'nixie-context', key: 'reading' } as const, EMPTY
 const NO_LIMIT: NixieLimit = { percent: null }
 const limit = atom({ plugin: 'nixie-context', key: 'limit' } as const, NO_LIMIT)
 const skin = atom({ plugin: 'nixie-context', key: 'skin' } as const, 'digital')
-const NO_ROBOT: NixieRobot = { phase: 'hidden', since: 0 }
+const NO_ROBOT: NixieRobot = { phase: 'idle', since: 0, scene: 0 }
+/** Эти инструменты ждут ответа человека: работой робота это не назовёшь */
+const WAITING_TOOLS = ['AskUserQuestion', 'ExitPlanMode']
+/** Область нажатия поверх тумблеров сломалась: вместо них рисуем обычные кнопки */
+const isClientBroken = atom({ plugin: 'nixie-context', key: 'isClientBroken' } as const, false)
 const robot = atom({ plugin: 'nixie-context', key: 'robot' } as const, NO_ROBOT)
 const isAnimated = atom({ plugin: 'nixie-context', key: 'isAnimated' } as const, true)
 
@@ -42,10 +42,10 @@ const frozen = (now: NixieReading): NixieReading => (now.isCompacting ? EMPTY : 
 const asSkin = (stored: unknown): NixieSkin => (stored === 'analog' ? 'analog' : 'digital')
 
 export const register: Register = on => {
-  // Идущие сейчас команды, номер «смены» робота и была ли в ней ошибка
+  // Идущие сейчас действия и была ли среди них неудача
   const running = new Set<string>()
-  let shift = 0
   let hasFailed = false
+  let hasSucceeded = false
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -56,6 +56,7 @@ export const register: Register = on => {
     const isWanted = (await $.store.get('animation')) !== 'off'
     await update($, isAnimated, () => isWanted)
     await update($, robot, () => NO_ROBOT)
+    await update($, isClientBroken, () => false)
     const now = await $.clock.now()
     await update($, reading, () => ({
       percent: context.percent ?? null,
@@ -90,57 +91,73 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    // Команды субагентов идут в фоне, робота они не вызывают
-    if (e.agentId !== undefined || (await $.store.get('animation')) === 'off') {
+  on('tool.call', async ($, e, next) => {
+    // Действия субагентов идут в фоне, робота они не занимают
+    if (
+      e.agentId !== undefined ||
+      WAITING_TOOLS.includes(e.tool) ||
+      (await $.store.get('animation')) === 'off'
+    ) {
       return next(e)
     }
 
     const id = e.tool_use_id
-    if (running.size === 0) {
-      shift += 1
-      hasFailed = false
-    }
     running.add(id)
-    const mine = shift
 
-    const appear = $.clock.after(SHOW_AFTER_MS, () => {
-      void (async () => {
-        if (!running.has(id) || !(await read($, isAnimated))) return
-        if ((await read($, robot)).phase === 'run') return
-        const since = await $.clock.now()
-        await update($, robot, () => ({ phase: 'run' as const, since }))
-      })()
-    })
+    if ((await read($, robot)).phase !== 'run') {
+      hasFailed = false
+      hasSucceeded = false
+      // Номер сцены общий для всех чатов, чтобы они шли по кругу поровну
+      const last = await $.store.get('scene')
+      const scene = typeof last === 'number' ? last + 1 : 0
+      await $.store.set('scene', scene)
+      const since = await $.clock.now()
+      await update($, robot, () => ({ phase: 'run' as const, since, scene }))
+    }
 
-    let outcome: 'ok' | 'err' | 'none' = 'none'
     try {
       const result = await next(e)
       if (result.deny === undefined) {
-        outcome = result.isError ? 'err' : 'ok'
+        if (result.isError) hasFailed = true
+        else hasSucceeded = true
       }
 
       return result
     } finally {
-      appear.cancel()
       running.delete(id)
-      hasFailed = hasFailed || outcome === 'err'
 
-      // Пока идёт хоть одна команда, робот продолжает работать
-      if (running.size === 0 && (await read($, robot)).phase === 'run') {
+      /** Подводит итог, если за это время не началось ничего нового */
+      const finish = async () => {
+        const now = await read($, robot)
+        if (running.size > 0 || now.phase !== 'run') return
+
         const since = await $.clock.now()
-        const phase =
-          hasFailed ? ('err' as const) : outcome === 'ok' ? ('ok' as const) : ('hidden' as const)
-        await update($, robot, () => ({ phase, since }))
-        if (phase !== 'hidden') {
-          $.clock.after(RESULT_MS, () => {
-            // Новая команда могла начаться раньше: тогда робота не трогаем
-            if (shift === mine) void update($, robot, () => NO_ROBOT)
-          })
+        const phase = hasFailed ? ('err' as const) : hasSucceeded ? ('ok' as const) : ('idle' as const)
+        await update($, robot, old => ({ ...old, phase, since }))
+        $.clock.after(RESULT_MS, () => {
+          void update($, robot, old =>
+            old.since === since ? { ...old, phase: 'idle' as const } : old,
+          )
+        })
+      }
+
+      if (running.size === 0) {
+        const left = MIN_RUN_MS - ((await $.clock.now()) - (await read($, robot)).since)
+        if (left > 0) {
+          $.clock.after(left, () => void finish())
+        } else {
+          await finish()
         }
       }
     }
   }).catch(($, e, next) => next(e))
+
+  on('ui.fault', async ($, e, next) => {
+    await $.store.set('fault', `${e.phase}: ${e.reason}`.slice(0, 300))
+    await update($, isClientBroken, () => true)
+
+    return next(e)
+  })
 
   on('ui.message', async ($, e, next) => {
     if (e.element === 'skin') {
@@ -150,6 +167,14 @@ export const register: Register = on => {
     if (e.element === 'animation') {
       await update($, isAnimated, old => !old)
       await $.store.set('animation', (await read($, isAnimated)) ? 'on' : 'off')
+    }
+
+    // След последнего нажатия: по нему видно, доходят ли щелчки до мода.
+    // Пишется после самого переключения, чтобы ничему не мешать.
+    try {
+      await $.store.set('lastPress', `${e.element} ${await $.clock.now()}`)
+    } catch {
+      // без следа переключатели работают так же
     }
 
     return next(e)
@@ -220,6 +245,7 @@ export const register: Register = on => {
     const { Box, Button, Svg } = $.ui.resolve(e)
     const isAnalog = (await read($, skin)) === 'analog'
     const isMoving = await read($, isAnimated)
+    const isBroken = await read($, isClientBroken)
 
     const motion = {
       isWorking: e.props.isWorking,
@@ -230,15 +256,15 @@ export const register: Register = on => {
 
     const helper = await read($, robot)
     const age =
-      helper.phase === 'hidden' ? 0 : Math.max(0, (await $.clock.now()) - helper.since) / 1000
+      helper.phase === 'idle' ? 0 : Math.max(0, (await $.clock.now()) - helper.since) / 1000
 
     /** Свои переключатели умеет рисовать только приложение; остальным достаются кнопки */
     const switches = () => {
-      if (e.surface === 'desktop') {
+      if (e.surface === 'desktop' && !isBroken) {
         const { Client } = $.ui.resolve(e)
         // Картинка тумблера, а поверх неё во всю ширину и высоту — область нажатия
         const tumbler = (key: string, labels: ToggleLabels) => (
-          <Box position="relative">
+          <Box key={`${key}-plate`} position="relative">
             <Svg
               source={toggleSvg(labels)}
               alt={toggleAlt(labels)}
@@ -279,35 +305,45 @@ export const register: Register = on => {
       ]
     }
 
+    // Все три блока всегда на своих местах: если соседей то добавлять, то убирать,
+    // приложение может пересоздать область нажатия тумблера. Лампы занимают всё свободное.
     return (
-      <Box justifyContent="flex-end" alignItems="flex-end">
-        {isMoving && helper.phase !== 'hidden' ? (
-          <Box marginRight={2}>
+      <Box key="band" width="100%" alignItems="flex-end">
+        <Box key="island" flexShrink={0} marginRight={isMoving ? 1 : 0}>
+          {isMoving ? (
             <Svg
               source={robotSvg(helper, age)}
               alt={robotAlt(helper)}
-              width={scaled(ROBOT_WIDTH)}
-              height={scaled(ROBOT_HEIGHT)}
-            />
-          </Box>
-        ) : null}
-        <Box flexDirection="column" alignItems="flex-end">
-          <Svg
-            source={lamps}
-            alt={label}
-            width={scaled(isAnalog ? ANALOG_WIDTH : WIDTH)}
-            height={scaled(isAnalog ? ANALOG_HEIGHT : HEIGHT)}
-          />
-          {used ? (
-            <Svg
-              source={limitSvg(used.percent, isAnalog ? ANALOG_WIDTH : WIDTH)}
-              alt={limitCaption(used.percent)}
-              width={scaled(isAnalog ? ANALOG_WIDTH : WIDTH)}
-              height={scaled(LIMIT_HEIGHT)}
+              width={ROBOT_WIDTH}
+              height={ROBOT_HEIGHT}
             />
           ) : null}
         </Box>
-        <Box marginLeft={1} alignSelf="flex-start" flexDirection="column" alignItems="flex-end">
+        <Box
+          key="lamps"
+          flexDirection="column"
+          alignItems="stretch"
+          flexGrow={1}
+          flexShrink={1}
+          minWidth={0}
+          overflow="hidden"
+        >
+          <Svg
+            source={lamps}
+            alt={label}
+            width={STRETCH_WIDTH}
+            height={isAnalog ? ANALOG_HEIGHT : HEIGHT}
+          />
+          {used ? (
+            <Svg
+              source={limitSvg(used.percent)}
+              alt={limitCaption(used.percent)}
+              width={STRETCH_WIDTH}
+              height={LIMIT_HEIGHT}
+            />
+          ) : null}
+        </Box>
+        <Box key="toggles" flexShrink={0} marginLeft={1} alignSelf="flex-start" flexDirection="column" alignItems="flex-end">
           {switches()}
         </Box>
       </Box>

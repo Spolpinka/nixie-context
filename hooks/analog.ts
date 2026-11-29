@@ -1,13 +1,12 @@
 import type { NixieReading } from '../types'
-import { EFFECTS_CSS, at, crackle, isOverheated, smoke } from './effects'
+import { EFFECTS_CSS, at, crackle, isOverheated, place, smoke, stretched } from './effects'
 import type { Motion, Transition } from './effects'
 
-export const ANALOG_WIDTH = 268
-export const ANALOG_HEIGHT = 64
+const SCALE = 0.85
+export const ANALOG_HEIGHT = Math.round(64 * SCALE)
 
 const COUNT = 10
 const TUBE = 22
-const GAP = 4
 
 /** Насколько разогрета лампа с номером index: каждая отвечает за свои 10% */
 export const heatOf = (percent: number | null, index: number): number =>
@@ -48,7 +47,7 @@ const lamp = (
   isCompacting: boolean,
   { isWorking, transition }: Motion,
 ): string => {
-  const x = index * (TUBE + GAP) + 6
+  const x = -TUBE / 2
   const mid = x + TUBE / 2
   const shape = `M${x} 46 V19 A11 11 0 0 1 ${x + TUBE} 19 V46 Z`
   const coil =
@@ -98,22 +97,29 @@ const lamp = (
   )
 }
 
+/** На какой доле ширины стоит лампа */
+const shareOf = (index: number): number => (index + 0.5) * (100 / COUNT)
+
 /** Дым и треск над теми красными лампами, что уже горят */
 const fumes = (percent: number | null): string =>
   [7, 8, 9]
     .filter(index => heatOf(percent, index) > 0)
-    .map(index => smoke(index * (TUBE + GAP) + 6 + TUBE / 2, 21, 18, index * 1.15))
-    .join('') + crackle(8 * (TUBE + GAP) + 12, 12, 0.8)
+    .map(index => place(shareOf(index), SCALE, smoke(0, 21, 18, index * 1.15)))
+    .join('') + place(shareOf(8), SCALE, crackle(-5, 12, 0.8))
 
 export const analogSvg = (reading: NixieReading, motion: Motion = {}): string => {
   const { percent, isCompacting } = reading
   const isThinking = motion.isWorking === true && !isCompacting
   const lamps = Array.from({ length: COUNT }, (_, index) =>
-    lamp(index, percent, isCompacting, { ...motion, isWorking: isThinking }),
+    place(
+      shareOf(index),
+      SCALE,
+      lamp(index, percent, isCompacting, { ...motion, isWorking: isThinking }),
+    ),
   ).join('')
 
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${ANALOG_WIDTH}" height="${ANALOG_HEIGHT}" viewBox="0 0 ${ANALOG_WIDTH} ${ANALOG_HEIGHT}">` +
+  return stretched(
+    ANALOG_HEIGHT,
     `<style>` +
     `.flicker{animation:flicker 5.3s steps(1) infinite}` +
     `@keyframes flicker{0%{opacity:1}91%{opacity:.7}92%{opacity:1}96%{opacity:.82}97%{opacity:1}}` +
@@ -130,11 +136,10 @@ export const analogSvg = (reading: NixieReading, motion: Motion = {}): string =>
     `<linearGradient id="shine" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/><stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/></linearGradient>` +
     `<linearGradient id="wood" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9a7850"/><stop offset="0.18" stop-color="#63442a"/><stop offset="0.7" stop-color="#3a2513"/><stop offset="1" stop-color="#22150a"/></linearGradient>` +
     `</defs>` +
-    `<ellipse cx="134" cy="60" rx="128" ry="3.5" fill="#000000" fill-opacity="0.35"/>` +
+    `<ellipse cx="50%" cy="${60 * SCALE}" rx="48%" ry="3" fill="#000000" fill-opacity="0.35"/>` +
     lamps +
     (isOverheated(reading) ? fumes(percent) : '') +
-    `<rect x="0" y="46" width="${ANALOG_WIDTH}" height="13" rx="3.5" fill="url(#wood)"/>` +
-    `<rect x="2" y="47" width="${ANALOG_WIDTH - 4}" height="1" fill="#ffebc8" fill-opacity="0.45"/>` +
-    `</svg>`
+    `<rect x="0" y="${46 * SCALE}" width="100%" height="${13 * SCALE}" rx="3" fill="url(#wood)"/>` +
+    `<rect x="0.5%" y="${47 * SCALE}" width="99%" height="1" fill="#ffebc8" fill-opacity="0.45"/>`,
   )
 }

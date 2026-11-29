@@ -1,9 +1,11 @@
 import type { NixieLimit } from '../types'
+import { place, stretched } from './effects'
 
-/** Ширина совпадает с шириной скина, под которым стоит ряд */
-export const LIMIT_HEIGHT = 54
+const SCALE = 0.75
+export const LIMIT_HEIGHT = Math.round(54 * SCALE)
 
 const COUNT = 10
+const TUBE = 16
 const COLOR = '#38e0cf'
 
 /** Окно за 5 часов из того, что прислал Claude Code; без подписки его нет */
@@ -46,28 +48,22 @@ const lamp = (x: number, width: number, heat: number): string => {
 }
 
 /** Второй ряд ламп, тоньше и холоднее: каждая отвечает за 10% лимита */
-export const limitSvg = (percent: number | null, width: number): string => {
-  // Под тремя большими лампами ряд уже, чем под десятью маленькими
-  const isNarrow = width < 200
-  const tubeWidth = isNarrow ? 12 : 16
-  const gap = isNarrow ? 4 : 10
-  const left = (width - COUNT * tubeWidth - (COUNT - 1) * gap) / 2
+export const limitSvg = (percent: number | null): string => {
   const lamps = Array.from({ length: COUNT }, (_, index) =>
-    lamp(
-      left + index * (tubeWidth + gap),
-      tubeWidth,
-      Math.min(1, Math.max(0, (percent ?? 0) / 10 - index)),
+    place(
+      (index + 0.5) * (100 / COUNT),
+      SCALE,
+      lamp(-TUBE / 2, TUBE, Math.min(1, Math.max(0, (percent ?? 0) / 10 - index))),
     ),
   ).join('')
 
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${LIMIT_HEIGHT}" viewBox="0 0 ${width} ${LIMIT_HEIGHT}">` +
+  return stretched(
+    LIMIT_HEIGHT,
     `<defs><linearGradient id="wood" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9a7850"/><stop offset="0.18" stop-color="#63442a"/><stop offset="0.7" stop-color="#3a2513"/><stop offset="1" stop-color="#22150a"/></linearGradient></defs>` +
     lamps +
-    `<rect x="0" y="28" width="${width}" height="11" rx="3" fill="url(#wood)"/>` +
-    `<rect x="2" y="29" width="${width - 4}" height="1" fill="#ffebc8" fill-opacity="0.45"/>` +
+    `<rect x="0" y="${28 * SCALE}" width="100%" height="${11 * SCALE}" rx="2.5" fill="url(#wood)"/>` +
+    `<rect x="0.5%" y="${29 * SCALE}" width="99%" height="1" fill="#ffebc8" fill-opacity="0.45"/>` +
     // Средний бирюзовый читается и на тёмной, и на светлой теме
-    `<text x="${width - 2}" y="52" text-anchor="end" font-family="'Helvetica Neue',Arial,sans-serif" font-size="14" fill="#22a99b">${limitCaption(percent)}</text>` +
-    `</svg>`
+    `<text x="100%" dx="-2" y="${51 * SCALE}" text-anchor="end" font-family="'Helvetica Neue',Arial,sans-serif" font-size="10" fill="#22a99b">${limitCaption(percent)}</text>`,
   )
 }

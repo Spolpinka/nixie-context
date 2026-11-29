@@ -1,12 +1,13 @@
 import type { NixieReading } from '../types'
-import { EFFECTS_CSS, at, crackle, isOverheated, smoke } from './effects'
+import { EFFECTS_CSS, at, crackle, isOverheated, place, smoke, stretched } from './effects'
 import type { Motion, Transition } from './effects'
 
-export const WIDTH = 168
-export const HEIGHT = 108
+const SCALE = 0.7
+export const HEIGHT = Math.round(108 * SCALE)
 
 const TUBE = 48
-const GAP = 6
+/** На каких долях ширины стоят три лампы */
+const SHARES = [22, 50, 78]
 
 export const moodOf = ({ percent, isCompacting }: NixieReading): string => {
   if (isCompacting) return 'перемотка…'
@@ -93,7 +94,7 @@ const tube = (
   isRolling: boolean,
   { isWorking, transition }: Motion,
 ): string => {
-  const x = index * (TUBE + GAP) + 6
+  const x = -TUBE / 2
   const shape = `M${x} 76 V28 A24 24 0 0 1 ${x + TUBE} 28 V76 Z`
   const steady = glow(
     x,
@@ -130,40 +131,42 @@ const tube = (
   )
 }
 
-/** Золотая полоска подрастает от прежнего значения, а не прыгает */
-const goldBar = (bar: number, transition: Transition | undefined): string => {
-  if (bar <= 0) return ''
+/** Золотая полоска занимает percent процентов дорожки и подрастает, а не прыгает */
+const goldBar = (percent: number, transition: Transition | undefined): string => {
+  if (percent <= 0) return ''
   const rect = (more: string) =>
-    `<rect x="12" y="85" width="${bar}" height="6" rx="3" fill="url(#gold)" ${more}/>`
+    `<rect x="0" y="0" width="${percent}%" height="${6 * SCALE}" rx="2" fill="url(#gold)" ${more}/>`
   if (!transition) return rect('')
-  const from = Math.round((144 * (transition.from ?? 0)) / 100)
 
   return (
-    `<style>@keyframes grow{from{width:${from}px}}</style>` +
+    `<style>@keyframes grow{from{width:${transition.from ?? 0}%}}</style>` +
     rect(`class="grow" ${at(transition, 0.1)}`)
   )
 }
 
 const fumes = (): string =>
-  [30, 84, 138].map((x, i) => smoke(x + (i - 1) * 4, 30, 27, i * 1.1)).join('') +
-  crackle(47, 17, 0) +
-  crackle(129, 22, 1.9)
+  SHARES.map((share, i) => place(share, SCALE, smoke((i - 1) * 4, 30, 27, i * 1.1))).join('') +
+  place(SHARES[0]!, SCALE, crackle(17, 17, 0)) +
+  place(SHARES[2]!, SCALE, crackle(-9, 22, 1.9))
 
 export const lampsSvg = (reading: NixieReading, motion: Motion = {}): string => {
   const { percent, isCompacting } = reading
   const color = percent !== null && percent >= 85 ? '#ff6a3d' : '#ffb45c'
-  const bar = Math.round((144 * (percent ?? 0)) / 100)
   const tubes = charsOf(percent)
     .map((ch, index) =>
-      tube(index, ch, color, isCompacting, {
-        ...motion,
-        isWorking: motion.isWorking === true && !isCompacting && percent !== null,
-      }),
+      place(
+        SHARES[index]!,
+        SCALE,
+        tube(index, ch, color, isCompacting, {
+          ...motion,
+          isWorking: motion.isWorking === true && !isCompacting && percent !== null,
+        }),
+      ),
     )
     .join('')
 
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">` +
+  return stretched(
+    HEIGHT,
     `<style>` +
     `text{font-family:'Helvetica Neue',Arial,sans-serif;font-weight:300;text-anchor:middle}` +
     `.flicker{animation:flicker 5.3s steps(1) infinite}` +
@@ -193,13 +196,14 @@ export const lampsSvg = (reading: NixieReading, motion: Motion = {}): string => 
     `<linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff0a8"/><stop offset="0.45" stop-color="#ffbd2e"/><stop offset="1" stop-color="#a86000"/></linearGradient>` +
     `<pattern id="mesh" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M0 0L6 6M6 0L0 6" stroke="#ffd2aa" stroke-opacity="0.11" stroke-width="0.8"/></pattern>` +
     `</defs>` +
-    `<ellipse cx="84" cy="102" rx="80" ry="5" fill="#000000" fill-opacity="0.35"/>` +
+    `<ellipse cx="50%" cy="${102 * SCALE}" rx="48%" ry="3.5" fill="#000000" fill-opacity="0.35"/>` +
     tubes +
-    `<rect x="0" y="76" width="168" height="24" rx="5" fill="url(#wood)"/>` +
-    `<rect x="3" y="77" width="162" height="1" fill="#ffebc8" fill-opacity="0.45"/>` +
-    `<rect x="12" y="85" width="144" height="6" rx="3" fill="#170e06"/>` +
-    goldBar(bar, motion.transition) +
-    (isOverheated(reading) ? fumes() : '') +
-    `</svg>`
+    `<rect x="0" y="${76 * SCALE}" width="100%" height="${24 * SCALE}" rx="4" fill="url(#wood)"/>` +
+    `<rect x="0.8%" y="${77 * SCALE}" width="98.4%" height="1" fill="#ffebc8" fill-opacity="0.45"/>` +
+    `<svg x="4%" y="${85 * SCALE}" width="92%" height="${6 * SCALE}">` +
+    `<rect width="100%" height="100%" rx="2" fill="#170e06"/>` +
+    goldBar(percent ?? 0, motion.transition) +
+    `</svg>` +
+    (isOverheated(reading) ? fumes() : ''),
   )
 }

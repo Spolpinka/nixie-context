@@ -1,6 +1,6 @@
 {
   "name": "nixie-context",
-  "version": "0.9.0",
+  "version": "0.10.1",
   "description": "Ламповый индикатор заполнения контекста над полем ввода: цифровой и аналоговый скины",
   "types": "./types/index.d.ts"
 }

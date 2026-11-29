@@ -10,7 +10,12 @@ export type NixieReading = {
 export type NixieLimit = { percent: number | null; resetsAt?: string }
 
 /** Что делает робот; since — когда началась нынешняя фаза */
-export type NixieRobot = { phase: 'hidden' | 'run' | 'ok' | 'err'; since: number }
+export type NixieRobot = {
+  phase: 'idle' | 'run' | 'ok' | 'err'
+  since: number
+  /** Номер сцены по порядку; растёт с каждым новым выходом */
+  scene: number
+}
 
 export type NixieSkin = 'digital' | 'analog'
 
@@ -22,6 +27,7 @@ declare module 'claude-code' {
       limit: NixieLimit
       robot: NixieRobot
       isAnimated: boolean
+      isClientBroken: boolean
     }
   }
 }

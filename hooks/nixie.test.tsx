@@ -1,15 +1,15 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { analogSvg, heatOf } from './analog'
+import { ANALOG_HEIGHT, analogSvg, heatOf } from './analog'
 import { transitionOf } from './effects'
-import { charsOf, lampsSvg, moodOf } from './lamps'
+import { HEIGHT, charsOf, lampsSvg, moodOf } from './lamps'
 import { fiveHourOf, isExpired, limitSvg } from './limit'
-import { robotSvg } from './robot'
+import { SCENES, robotSvg } from './robot'
 import { toggleSvg } from './toggle'
 
-/** Все картинки полосы, кроме самих тумблеров */
+/** Картинки ламп: всё, кроме тумблеров и робота */
 const pictures = async <T extends { props: Record<string, unknown> }>(found: Promise<T[]>) =>
-  (await found).filter(svg => !String(svg.props.alt).startsWith('Переключатель'))
+  (await found).filter(svg => !/^(Переключатель|Робот)/.test(String(svg.props.alt)))
 
 const BAND = {
   plugin: 'nixie-context',
@@ -65,7 +65,7 @@ test('измерение контекста меняет лампы на все�
 
   const desktop = await $.ui.mount({ ...BAND, surface: 'desktop' })
   // первое показание после пустого — это прогрев ламп
-  expect((await desktop.find({ type: 'Svg' }))?.props.source).toContain('class="ignite"')
+  expect((await pictures(desktop.findAll({ type: 'Svg' })))[0]?.props.source).toContain('class="ignite"')
   await desktop.unmount()
 })
 
@@ -86,14 +86,14 @@ test('переключатель меняет скин туда и обратн�
   })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  const width = async () => (await ui.find({ type: 'Svg' }))?.props.width
+  const height = async () => (await pictures(ui.findAll({ type: 'Svg' })))[0]?.props.height
 
-  expect(await width()).toBe(118)
+  expect(await height()).toBe(HEIGHT)
   await ui.post('toggle', { in: 'skin' })
-  expect(await width()).toBe(188)
+  expect(await height()).toBe(ANALOG_HEIGHT)
   expect(saved).toBe('analog')
   await ui.post('toggle', { in: 'skin' })
-  expect(await width()).toBe(118)
+  expect(await height()).toBe(HEIGHT)
   expect(saved).toBe('digital')
   await ui.unmount()
 })
@@ -150,14 +150,12 @@ test('после времени сброса старая цифра лимит�
   const reset = Date.parse(window.resetsAt)
   expect(isExpired(window, reset - 1)).toBe(false)
   expect(isExpired(window, reset)).toBe(true)
-  expect(limitSvg(null, 268)).toContain('лимит обновился')
+  expect(limitSvg(null)).toContain('лимит обновился')
 })
 
 test('в ряду лимита горят лампы по числу пройденных десятков', () => {
-  for (const width of [168, 268]) {
-    expect(limitSvg(35, width).split('<g opacity=').length - 1).toBe(4)
-    expect(limitSvg(35, width)).toContain('лимит за 5 часов: 35%')
-  }
+  expect(limitSvg(35).split('<g opacity=').length - 1).toBe(4)
+  expect(limitSvg(35)).toContain('лимит за 5 часов: 35%')
 })
 
 test('второй ряд появляется вместе с данными о лимите и подходит под оба скина', async ($, on) => {
@@ -179,10 +177,8 @@ test('второй ряд появляется вместе с данными о
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   const widths = async () => (await pictures(ui.findAll({ type: 'Svg' }))).map(svg => svg.props.width)
-  expect(await widths()).toEqual([118, 118])
-  await ui.post('toggle', { in: 'skin' })
-  expect(await widths()).toEqual([188, 188])
-  await ui.post('toggle', { in: 'skin' })
+  // обе картинки просят предельную ширину: приложение ужимает её до свободного места
+  expect(await widths()).toEqual([4096, 4096])
   await ui.unmount()
 
   const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
@@ -197,97 +193,95 @@ test('второй ряд появляется вместе с данными о
 
 const ROBOT_ALT = /^Робот/
 
-test('робот выходит на долгой команде, показывает палец вверх и уходит', async ($, on) => {
+const memory = (on: Parameters<Parameters<typeof test>[1]>[1], stored = new Map<string, unknown>()) => {
+  on('store.get', (_, e) => ({ value: stored.get(e.key) as string | undefined }))
+  on('store.set', (_, e) => {
+    stored.set(e.key, e.value)
+    return { value: undefined }
+  })
+  return stored
+}
+
+test('робот отдыхает, на действии показывает сцену, потом итог и снова отдыхает', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000 })
-  on('store.get', () => ({ value: undefined }))
+  memory(on)
   on('tool.call', async () => {
     await clock.sleep(10_000)
     return { result: 'готово' }
   })
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   const seen = async () =>
-    (await pictures(ui.findAll({ type: 'Svg' })))
+    (await ui.findAll({ type: 'Svg' }))
       .map(svg => String(svg.props.alt))
       .find(alt => ROBOT_ALT.test(alt))
 
+  expect(await seen()).toBe('Робот отдыхает')
   const call = $.tool.call({ tool: 'Bash', command: 'npm test' })
-  await clock.advance(2_000)
-  expect(await seen()).toBeUndefined()
-  await clock.advance(1_500)
-  expect(await seen()).toBe('Робот: команда выполняется')
-  await clock.advance(7_000)
+  await clock.advance(100)
+  expect(await seen()).toBe(`Робот ${SCENES[0]!.title}`)
+  await clock.advance(10_000)
   await call
-  expect(await seen()).toBe('Робот: команда выполнена')
+  expect(await seen()).toBe('Робот: всё получилось')
   await clock.advance(2_600)
-  expect(await seen()).toBeUndefined()
+  expect(await seen()).toBe('Робот отдыхает')
   await ui.unmount()
 })
 
-test('на ошибке робот разводит руками, а на короткой команде не появляется', async ($, on) => {
+test('сцены идут по кругу, а быстрое действие держит сцену три секунды', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000 })
-  on('store.get', () => ({ value: undefined }))
-  let duration = 1_000
-  on('tool.call', async () => {
-    await clock.sleep(duration)
-    return { isError: true, result: undefined, text: 'сломалось' }
-  })
+  memory(on)
+  on('tool.call', () => ({ result: 'готово' }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const seen = async () =>
+    (await ui.findAll({ type: 'Svg' }))
+      .map(svg => String(svg.props.alt))
+      .find(alt => ROBOT_ALT.test(alt))
+
+  const shown: (string | undefined)[] = []
+  for (let i = 0; i <= SCENES.length; i++) {
+    await $.tool.call({ tool: 'Read', file_path: '/a' })
+    await clock.advance(2_000)
+    shown.push(await seen())
+    await clock.advance(6_000)
+  }
+  expect(shown).toEqual([...SCENES, SCENES[0]!].map(scene => `Робот ${scene.title}`))
+  await ui.unmount()
+})
+
+test('на ошибке робот разводит руками', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000 })
+  memory(on)
+  on('tool.call', () => ({ isError: true, result: undefined, text: 'сломалось' }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await $.tool.call({ tool: 'Bash', command: 'false' })
+  await clock.advance(3_100)
+  const alts = (await ui.findAll({ type: 'Svg' })).map(svg => String(svg.props.alt))
+  expect(alts).toContain('Робот: вышла ошибка')
+  await ui.unmount()
+})
+
+test('без анимации острова робота нет, а выбор запоминается', async ($, on) => {
+  const stored = memory(on)
+  on('clock.now', () => ({ value: 1_000 }))
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   const robots = async () =>
-    (await pictures(ui.findAll({ type: 'Svg' }))).filter(svg => ROBOT_ALT.test(String(svg.props.alt)))
+    (await ui.findAll({ type: 'Svg' })).filter(svg => ROBOT_ALT.test(String(svg.props.alt))).length
 
-  const short = $.tool.call({ tool: 'Bash', command: 'ls' })
-  await clock.advance(5_000)
-  await short
-  expect((await robots()).length).toBe(0)
-
-  duration = 6_000
-  const long = $.tool.call({ tool: 'Bash', command: 'npm test' })
-  await clock.advance(6_500)
-  await long
-  expect((await robots())[0]?.props.alt).toBe('Робот: команда завершилась с ошибкой')
-  await ui.unmount()
-})
-
-test('выключенная анимация прячет робота и запоминается', async ($, on) => {
-  const clock = mock.clock(on, { now: 1_000 })
-  const stored = new Map<string, unknown>()
-  on('store.get', (_, e) => ({ value: stored.get(e.key) as string | undefined }))
-  on('store.set', (_, e) => {
-    stored.set(e.key, e.value)
-    return { value: undefined }
-  })
-  on('tool.call', async () => {
-    await clock.sleep(10_000)
-    return { result: 'готово' }
-  })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  const count = async () => (await pictures(ui.findAll({ type: 'Svg' }))).length
-
-  const call = $.tool.call({ tool: 'Bash', command: 'npm test' })
-  await clock.advance(3_500)
-  expect(await count()).toBe(2)
-  // выключение прячет робота сразу, прямо во время команды
+  expect(await robots()).toBe(1)
   await ui.post('toggle', { in: 'animation' })
-  expect(await count()).toBe(1)
+  expect(await robots()).toBe(0)
   expect(stored.get('animation')).toBe('off')
-  await clock.advance(10_000)
-  await call
-
-  const again = $.tool.call({ tool: 'Bash', command: 'npm test' })
-  await clock.advance(3_500)
-  expect(await count()).toBe(1)
-  await clock.advance(10_000)
-  await again
+  expect(String(stored.get('lastPress'))).toContain('animation')
   await ui.post('toggle', { in: 'animation' })
-  expect(stored.get('animation')).toBe('on')
+  expect(await robots()).toBe(1)
   await ui.unmount()
 })
 
-test('выезд робота не начинается заново при перерисовке', () => {
-  const working = { phase: 'run' as const, since: 0 }
-  expect(robotSvg(working, 0)).toContain('class="rise"')
-  expect(robotSvg(working, 5)).not.toContain('class="rise"')
-  expect(robotSvg({ phase: 'ok', since: 0 }, 1)).toContain('animation-delay:-1.00s')
+test('все сцены разные и помещаются в лимит движка', () => {
+  const drawn = SCENES.map((_, scene) => robotSvg({ phase: 'run', since: 0, scene }, 0))
+  expect(SCENES.length).toBe(7)
+  expect(new Set(drawn).size).toBe(7)
+  for (const svg of drawn) expect(svg.length).toBeLessThan(131072)
 })
 
 test('переключатель показывает положение и переключается нажатием', async ($, on) => {
@@ -314,7 +308,8 @@ test('без анимации картинка застывает, а при с�
   on('store.get', () => ({ value: undefined }))
   on('store.set', () => ({ value: undefined }))
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, isWorking: true } })
-  const source = async () => String((await ui.find({ type: 'Svg' }))?.props.source)
+  const source = async () =>
+    String((await pictures(ui.findAll({ type: 'Svg' })))[0]?.props.source)
 
   expect(await source()).not.toContain('animation:none!important')
   await ui.post('toggle', { in: 'animation' })
@@ -328,7 +323,7 @@ test('там, где своих переключателей нет, остаю�
   on('store.set', () => ({ value: undefined }))
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
   await ui.press({ key: 'skin' })
-  expect((await ui.find({ type: 'Svg' }))?.props.width).toBe(188)
+  expect((await pictures(ui.findAll({ type: 'Svg' })))[0]?.props.height).toBe(ANALOG_HEIGHT)
   await ui.press({ key: 'skin' })
   await ui.unmount()
 })
@@ -337,4 +332,16 @@ test('рычажок тумблера наклонён к выбранной п�
   const labels = { title: 'Animation', left: 'off', right: 'on' }
   expect(toggleSvg({ ...labels, isRight: false })).toContain('M0 -1L-9 -13')
   expect(toggleSvg({ ...labels, isRight: true })).toContain('M0 -1L9 -13')
+})
+
+test('нажимаемая область заполнена строками, чтобы накрыть всю табличку', async ($, on) => {
+  on('clock.now', () => ({ value: 1_000 }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  // пустая область выходит высотой в одну строку, а табличка — до 48 пикселей
+  for (const key of ['skin', 'animation']) {
+    const rows = await ui.findAll({ type: 'Text', in: key })
+    expect(rows.length).toBe(5)
+  }
+  await ui.unmount()
 })
